@@ -2,7 +2,7 @@ name: Build IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/helium-merge]
     tags:
       - "v*"
   pull_request:
@@ -24,7 +24,7 @@ concurrency:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       REF: ${{ github.event.release.tag_name || inputs.ref || github.ref }}
       TAG: ${{ github.event.release.tag_name || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}
@@ -39,7 +39,7 @@ jobs:
         run: xcodebuild -version
 
       - name: Install ldid
-        run: brew install ldid
+        run: brew list ldid >/dev/null 2>&1 || brew install ldid
 
       - name: Generate Xcode project from project.yml
         run: |
@@ -52,10 +52,12 @@ jobs:
           bash scripts/test-organizer-prompt.sh
           bash scripts/test-keypad-artwork.sh
           bash scripts/test-lock-screen.sh
+          python3 scripts/test-helium-merge.py
 
       - name: Build IPA
         id: build
         run: |
+          echo "stage=xcodebuild" > "$RUNNER_TEMP/stage.txt"
           VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist 2>/dev/null || echo "")
           if [[ -z "$VERSION" || "$VERSION" == *'$('* ]]; then
             VERSION=$(grep -m1 'MARKETING_VERSION:' project.yml | awk '{print $2}' | tr -d '"')
@@ -63,11 +65,21 @@ jobs:
           VERSION="${VERSION:-0.1.0}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-          xcodebuild -project Facet.xcodeproj -scheme Facet \
+          set -o pipefail
+          if ! xcodebuild -project Facet.xcodeproj -scheme Facet \
             -configuration Release -sdk iphoneos ARCHS=arm64e \
             CODE_SIGNING_ALLOWED=NO \
-            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build" build
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build" build 2>&1 | tee /tmp/build.log; then
+            echo "======== COMPILE DIAGNOSTICS ========"
+            grep -E '(error:|fatal error:|Undefined symbol)' /tmp/build.log | sort -u | head -n 40 || true
+            echo "======== ANNOTATIONS ========"
+            grep -E '(error:|fatal error:|Undefined symbol)' /tmp/build.log | sort -u | head -n 9 | while IFS= read -r line; do
+              echo "::error title=xc::${line}"
+            done
+            exit 1
+          fi
 
+          echo "stage=packaging" > "$RUNNER_TEMP/stage.txt"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$RUNNER_TEMP/build/Facet.app" "$RUNNER_TEMP/ipa/Payload/"
           IPA_PATH="$RUNNER_TEMP/Facet_${VERSION}.ipa"
@@ -76,7 +88,7 @@ jobs:
 
           # TrollStore .tipa: ldid pseudo-signs the no-sandbox entitlements onto
           # the main binary, so under TrollStore Facet reads/writes the system
-          # files directly (no hotd0g). TrollStore keeps the embedded entitlements.
+          # files directly and Helium HUD can host its status-bar window.
           mkdir -p "$RUNNER_TEMP/tipa/Payload"
           cp -R "$RUNNER_TEMP/build/Facet.app" "$RUNNER_TEMP/tipa/Payload/"
           ldid -SFacet.tipa.entitlements "$RUNNER_TEMP/tipa/Payload/Facet.app/Facet"
@@ -86,6 +98,7 @@ jobs:
           TIPA_PATH="$RUNNER_TEMP/Facet_${VERSION}.tipa"
           (cd "$RUNNER_TEMP/tipa" && zip -qr "$TIPA_PATH" Payload)
           echo "tipa=$TIPA_PATH" >> "$GITHUB_OUTPUT"
+          echo "stage=packaged" > "$RUNNER_TEMP/stage.txt"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
@@ -96,6 +109,24 @@ jobs:
             ${{ steps.build.outputs.tipa }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish branch preview release (Helium merge)
+        if: success() && github.ref == 'refs/heads/feat/helium-merge'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA: ${{ steps.build.outputs.ipa }}
+          TIPA: ${{ steps.build.outputs.tipa }}
+        run: |
+          tag="helium-merge-preview"
+          notes="$RUNNER_TEMP/preview-notes.md"
+          printf 'Facet + Helium preview build from commit %s on `feat/helium-merge`.\n\n- `Facet_0.5.0.tipa`: install with TrollStore (includes HUD entitlements; required for the status bar overlay).\n- `Facet_0.5.0.ipa`: standard unsigned IPA for custom signing.\n' "$GITHUB_SHA" > "$notes"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --target "$GITHUB_SHA" --prerelease --notes-file "$notes"
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
+              --title "Facet Helium Merge Preview" --notes-file "$notes"
+          fi
+          gh release upload "$tag" "$IPA" "$TIPA" --clobber
 
       - name: Publish release assets
         if: env.TAG != ''
@@ -127,3 +158,43 @@ jobs:
           [[ -f CHANGELOG.md ]] && assets+=("CHANGELOG.md")
           [[ -f CHANGELOG_ZH-CN.md ]] && assets+=("CHANGELOG_ZH-CN.md")
           gh release upload "$TAG" "${assets[@]}" --clobber
+
+      - name: Publish build diagnostics
+        if: always() && (github.ref == 'refs/heads/feat/helium-merge' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -u
+          work="$RUNNER_TEMP/diag"
+          mkdir -p "$work"
+          result="failure"
+          if [[ "$JOB_STATUS" == "success" ]]; then result="success"; fi
+          stage="setup"
+          [[ -f "$RUNNER_TEMP/stage.txt" ]] && stage=$(cat "$RUNNER_TEMP/stage.txt")
+          if [[ "$result" == "failure" && "$stage" == "setup" ]] && ! grep -q "stage=" "$RUNNER_TEMP/stage.txt" 2>/dev/null; then
+            stage="before-xcodebuild-or-regression"
+          fi
+          {
+            echo "stage=$stage"
+            echo "job_status=$JOB_STATUS"
+            echo "result=$result"
+            echo "commit=$GITHUB_SHA"
+            echo "run_url=https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            date -u +"updated_at=%Y-%m-%dT%H:%M:%SZ"
+          } > "$work/status.txt"
+          if [[ -f /tmp/build.log ]]; then
+            grep -E '(error:|fatal error:|Undefined symbol)' /tmp/build.log | sort -u | head -n 60 > "$work/errors.txt" || true
+            tail -n 3000 /tmp/build.log > "$work/build.log"
+          else
+            echo "xcodebuild did not run" > "$work/errors.txt"
+            echo "No build log produced (runner not acquired or earlier step failed)." > "$work/build.log"
+          fi
+
+          cd "$work"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add status.txt errors.txt build.log
+          git commit -qm "ci: Helium build diagnostics ($JOB_STATUS)"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/helium-v2-build-logs" || true
