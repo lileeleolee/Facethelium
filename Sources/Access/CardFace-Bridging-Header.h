@@ -16,6 +16,7 @@
 // MARK: - Helium (status bar widget engine)
 #import "../Helium/HeliumHUDLauncher.h"
 #import "../Helium/SwiftObjCPPBridger.h"
+#import "../Helium/widgets/WidgetManager.h"
 #import "../Helium/extensions/LunarDate.h"
 #import "../Helium/extensions/FontUtils.h"
 #import "../Helium/extensions/WeatherUtils.h"

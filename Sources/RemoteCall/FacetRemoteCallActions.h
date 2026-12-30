@@ -23,4 +23,13 @@ BOOL FacetRCActionHomeScreenGrid(RCDuoRemoteContext *remote, int columns,
 BOOL FacetRCActionPageFlip(RCDuoRemoteContext *remote, NSError **error);
 BOOL FacetRCActionPageFlipReset(RCDuoRemoteContext *remote, NSError **error);
 
+BOOL FacetRCActionHeliumHUDInstall(RCDuoRemoteContext *remote,
+                                      NSDictionary<NSString *, id> *params,
+                                      NSError **error);
+BOOL FacetRCActionHeliumHUDUpdate(RCDuoRemoteContext *remote,
+                                  NSDictionary<NSString *, id> *params,
+                                  NSError **error);
+BOOL FacetRCActionHeliumHUDDismiss(RCDuoRemoteContext *remote,
+                                   NSError **error);
+
 NS_ASSUME_NONNULL_END

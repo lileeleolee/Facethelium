@@ -74,6 +74,7 @@ REQUIRED = [
     "Sources/Helium/views/HeliumPreviewWallpaper.swift",
     "Sources/Helium/SwiftObjCPPBridger.h",
     "Sources/Helium/SwiftObjCPPBridger.m",
+    "Sources/Helium/HeliumTerminusHUD.swift",
 ]
 for path in REQUIRED:
     require_file(path)

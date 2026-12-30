@@ -3,6 +3,7 @@
 
 #import <dlfcn.h>
 #import <string.h>
+#import <objc/runtime.h>
 
 static NSError *FacetRCActionError(NSString *message) {
     return [NSError errorWithDomain:@"Facet.RemoteCall" code:100
@@ -808,4 +809,363 @@ BOOL FacetRCActionPageFlipReset(RCDuoRemoteContext *remote, NSError **error) {
     ok = FacetRCSetLayerKeyPathNumber(remote, layer,
                 "sublayerTransform.m34", "0", error) && ok;
     return ok;
+}
+
+#pragma mark - Helium HUD hosted inside SpringBoard (Terminus RemoteCall)
+
+static const char *const kHeliumWindowKey = "Facet.HeliumHUD.window";
+static const char *const kHeliumLabelKeys[3] = {
+    "Facet.HeliumHUD.label0",
+    "Facet.HeliumHUD.label1",
+    "Facet.HeliumHUD.label2"
+};
+
+static uint64_t HeliumHUDMakeSelector(RCDuoRemoteContext *remote,
+                                      const char *name,
+                                      NSError **error) {
+    uint64_t ns = RCDuoRemoteCreateString(remote, name, error);
+    if (!ns) return 0;
+    uint64_t cstr = 0;
+    if (!FacetRCMsg(remote, ns, "UTF8String", 0, 0, 0, 0, &cstr, error) || !cstr)
+        return 0;
+    uint64_t args[1] = {cstr};
+    uint64_t sel = 0;
+    if (!FacetRCCall(remote, "sel_registerName", args, 1, &sel, error)) return 0;
+    return sel;
+}
+
+static uint64_t HeliumHUDGetAssociated(RCDuoRemoteContext *remote,
+                                       uint64_t object,
+                                       const char *key,
+                                       NSError **error) {
+    uint64_t keySel = HeliumHUDMakeSelector(remote, key, error);
+    if (!keySel) return 0;
+    uint64_t args[2] = {object, keySel};
+    uint64_t value = 0;
+    (void)FacetRCCall(remote, "objc_getAssociatedObject", args, 2, &value, NULL);
+    return value;
+}
+
+static BOOL HeliumHUDSetAssociated(RCDuoRemoteContext *remote,
+                                   uint64_t object,
+                                   const char *key,
+                                   uint64_t value,
+                                   NSError **error) {
+    uint64_t keySel = HeliumHUDMakeSelector(remote, key, error);
+    if (!keySel) return NO;
+    uint64_t args[4] = {object, keySel, value, 1 /* OBJC_ASSOCIATION_RETAIN_NONATOMIC */};
+    return FacetRCCall(remote, "objc_setAssociatedObject", args, 4, NULL, error);
+}
+
+// Leaves `value` in the remote d0 register. The caller MUST issue the consuming
+// floating-point message immediately after this returns (same atof->d0 pattern
+// as RCDuoRunOverlay); any intervening remote call could clobber d0.
+static BOOL HeliumHUDPrimeDouble(RCDuoRemoteContext *remote,
+                                 double value,
+                                 NSError **error) {
+    NSString *str = [NSString stringWithFormat:@"%.6f", value];
+    uint64_t ns = RCDuoRemoteCreateString(remote, str.UTF8String, error);
+    if (!ns) return NO;
+    uint64_t cstr = 0;
+    if (!FacetRCMsg(remote, ns, "UTF8String", 0, 0, 0, 0, &cstr, error) || !cstr)
+        return NO;
+    uint64_t args[1] = {cstr};
+    return FacetRCCall(remote, "atof", args, 1, NULL, error);
+}
+
+static BOOL HeliumHUDSetCGFloat(RCDuoRemoteContext *remote,
+                                uint64_t target,
+                                const char *selector,
+                                double value,
+                                NSError **error) {
+    if (!HeliumHUDPrimeDouble(remote, value, error)) return NO;
+    return FacetRCMsg(remote, target, selector, 0, 0, 0, 0, NULL, error);
+}
+
+static uint64_t HeliumHUDNumberInt(RCDuoRemoteContext *remote, NSInteger value) {
+    uint64_t cls = FacetRCClass(remote, "NSNumber");
+    uint64_t number = 0;
+    if (cls) {
+        (void)FacetRCMsg(remote, cls, "numberWithInt:", (uint64_t)value, 0, 0, 0,
+                         &number, NULL);
+    }
+    return number;
+}
+
+static BOOL HeliumHUDApplySlot(RCDuoRemoteContext *remote, uint64_t label,
+                               NSDictionary *slot, NSError **error) {
+    if (!label) return NO;
+    NSString *text = [slot[@"text"] isKindOfClass:NSString.class] ? slot[@"text"] : @"";
+    uint64_t textObj = RCDuoRemoteCreateString(remote, text.UTF8String, error);
+    if (!textObj ||
+        !FacetRCMsg(remote, label, "setText:", textObj, 0, 0, 0, NULL, error))
+        return NO;
+
+    BOOL bold = [slot[@"bold"] boolValue];
+    double fontSize = [slot[@"fontSize"] doubleValue];
+    if (fontSize < 6 || fontSize > 32) fontSize = 12;
+    uint64_t fontClass = FacetRCClass(remote, "UIFont");
+    if (fontClass) {
+        if (!HeliumHUDPrimeDouble(remote, fontSize, error)) return NO;
+        uint64_t font = 0;
+        if (!FacetRCMsg(remote, fontClass,
+                        bold ? "boldSystemFontOfSize:" : "systemFontOfSize:",
+                        0, 0, 0, 0, &font, error))
+            return NO;
+        if (font &&
+            !FacetRCMsg(remote, label, "setFont:", font, 0, 0, 0, NULL, error))
+            return NO;
+    }
+
+    NSString *colorName = [slot[@"color"] isKindOfClass:NSString.class]
+        ? slot[@"color"] : @"whiteColor";
+    uint64_t colorClass = FacetRCClass(remote, "UIColor");
+    uint64_t color = 0;
+    if (colorClass &&
+        FacetRCMsg(remote, colorClass, colorName.UTF8String, 0, 0, 0, 0,
+                   &color, NULL) && color) {
+        (void)FacetRCMsg(remote, label, "setTextColor:", color, 0, 0, 0, NULL,
+                         NULL);
+    }
+
+    BOOL visible = slot[@"visible"] ? [slot[@"visible"] boolValue] : (text.length > 0);
+    uint64_t hiddenArg = visible ? 0 : 1;
+    (void)FacetRCMsg(remote, label, "setHidden:", hiddenArg, 0, 0, 0, NULL, NULL);
+    return YES;
+}
+
+static BOOL HeliumHUDFetchLabels(RCDuoRemoteContext *remote,
+                                 uint64_t app, uint64_t labels[3],
+                                 NSError **error) {
+    for (int i = 0; i < 3; i++) {
+        labels[i] = HeliumHUDGetAssociated(remote, app, kHeliumLabelKeys[i], error);
+        if (!labels[i]) return NO;
+    }
+    return YES;
+}
+
+static BOOL HeliumHUDBuildWindow(RCDuoRemoteContext *remote, uint64_t app,
+                                 double windowLevel, double leftMargin,
+                                 double rightMargin, double topOffset,
+                                 double barHeight, uint64_t labels[3],
+                                 NSError **error) {
+    // Prefer SpringBoard's main window scene; fall back to an existing window.
+    uint64_t scene = 0;
+    uint64_t wsClass = FacetRCClass(remote, "SBMainWorkspace");
+    uint64_t workspace = 0;
+    if (wsClass) {
+        if (FacetRCMsg(remote, wsClass, "sharedInstance", 0, 0, 0, 0, &workspace, NULL) &&
+            workspace) {
+            (void)FacetRCMsg(remote, workspace, "mainWindowScene", 0, 0, 0, 0,
+                             &scene, NULL);
+        }
+    }
+    if (!scene) {
+        uint64_t windows = 0, firstWindow = 0;
+        if (FacetRCMsg(remote, app, "windows", 0, 0, 0, 0, &windows, NULL) && windows) {
+            (void)FacetRCMsg(remote, windows, "firstObject", 0, 0, 0, 0, &firstWindow, NULL);
+            if (firstWindow) {
+                (void)FacetRCMsg(remote, firstWindow, "windowScene", 0, 0, 0, 0,
+                                 &scene, NULL);
+            }
+        }
+    }
+
+    uint64_t windowClass = FacetRCClass(remote, "UIWindow");
+    uint64_t vcClass = FacetRCClass(remote, "UIViewController");
+    uint64_t stackClass = FacetRCClass(remote, "UIStackView");
+    uint64_t labelClass = FacetRCClass(remote, "UILabel");
+    uint64_t colorClass = FacetRCClass(remote, "UIColor");
+    uint64_t constraintClass = FacetRCClass(remote, "NSLayoutConstraint");
+    if (!windowClass || !vcClass || !stackClass || !labelClass ||
+        !constraintClass) {
+        if (error) *error = FacetRCActionError(
+            @"Helium HUD UIKit classes were unavailable in SpringBoard");
+        return NO;
+    }
+
+    uint64_t window = 0, rootVC = 0, container = 0, stack = 0, clearColor = 0;
+    if (!FacetRCMsg(remote, windowClass, "alloc", 0, 0, 0, 0, &window, error) ||
+        !window)
+        return NO;
+    if (scene) {
+        if (!FacetRCMsg(remote, window, "initWithWindowScene:", scene, 0, 0, 0,
+                        &window, error))
+            return NO;
+    } else {
+        if (!FacetRCMsg(remote, window, "init", 0, 0, 0, 0, &window, error))
+            return NO;
+    }
+    if (!window) return NO;
+
+    if (colorClass) {
+        (void)FacetRCMsg(remote, colorClass, "clearColor", 0, 0, 0, 0, &clearColor, NULL);
+    }
+    (void)HeliumHUDSetCGFloat(remote, window, "setWindowLevel:", windowLevel, NULL);
+    if (clearColor) {
+        (void)FacetRCMsg(remote, window, "setBackgroundColor:", clearColor, 0, 0, 0, NULL, NULL);
+    }
+    // Touch pass-through: the HUD never intercepts status bar gestures.
+    (void)FacetRCMsg(remote, window, "setUserInteractionEnabled:", 0, 0, 0, 0, NULL, NULL);
+
+    if (!FacetRCMsg(remote, vcClass, "alloc", 0, 0, 0, 0, &rootVC, error) || !rootVC ||
+        !FacetRCMsg(remote, rootVC, "init", 0, 0, 0, 0, &rootVC, error) || !rootVC ||
+        !FacetRCMsg(remote, window, "setRootViewController:", rootVC, 0, 0, 0, NULL, error))
+        return NO;
+    if (!FacetRCMsg(remote, rootVC, "view", 0, 0, 0, 0, &container, error) || !container)
+        return NO;
+    (void)FacetRCMsg(remote, container, "setUserInteractionEnabled:", 0, 0, 0, 0, NULL, NULL);
+    if (clearColor) {
+        (void)FacetRCMsg(remote, container, "setBackgroundColor:", clearColor, 0, 0, 0, NULL, NULL);
+    }
+
+    if (!FacetRCMsg(remote, stackClass, "alloc", 0, 0, 0, 0, &stack, error) || !stack ||
+        !FacetRCMsg(remote, stack, "init", 0, 0, 0, 0, &stack, error) || !stack)
+        return NO;
+    // axis=0 (horizontal), distribution=1 (fillEqually), alignment=0 (fill)
+    (void)FacetRCMsg(remote, stack, "setAxis:", 0, 0, 0, 0, NULL, NULL);
+    (void)FacetRCMsg(remote, stack, "setDistribution:", 1, 0, 0, 0, NULL, NULL);
+    (void)FacetRCMsg(remote, stack, "setAlignment:", 0, 0, 0, 0, NULL, NULL);
+    (void)HeliumHUDSetCGFloat(remote, stack, "setSpacing:", 0.0, NULL);
+    (void)FacetRCMsg(remote, stack, "setTranslatesAutoresizingMaskIntoConstraints:",
+                     0, 0, 0, 0, NULL, NULL);
+
+    for (int i = 0; i < 3; i++) {
+        uint64_t label = 0;
+        if (!FacetRCMsg(remote, labelClass, "alloc", 0, 0, 0, 0, &label, error) || !label ||
+            !FacetRCMsg(remote, label, "init", 0, 0, 0, 0, &label, error) || !label)
+            return NO;
+        labels[i] = label;
+        (void)FacetRCMsg(remote, label, "setNumberOfLines:", 1, 0, 0, 0, NULL, NULL);
+        (void)FacetRCMsg(remote, label, "setTextAlignment:", (uint64_t)i, 0, 0, 0, NULL, NULL);
+        (void)FacetRCMsg(remote, label, "setUserInteractionEnabled:", 0, 0, 0, 0, NULL, NULL);
+        (void)FacetRCMsg(remote, stack, "addArrangedSubview:", label, 0, 0, 0, NULL, NULL);
+    }
+    if (!FacetRCMsg(remote, container, "addSubview:", stack, 0, 0, 0, NULL, NULL))
+        return NO;
+
+    // Build metrics dictionary via integer NSNumbers (no floating struct ABI).
+    uint64_t metricsClass = FacetRCClass(remote, "NSMutableDictionary");
+    uint64_t metrics = 0, views = 0;
+    if (!metricsClass ||
+        !FacetRCMsg(remote, metricsClass, "alloc", 0, 0, 0, 0, &metrics, error) ||
+        !FacetRCMsg(remote, metrics, "init", 0, 0, 0, 0, &metrics, error) || !metrics)
+        return NO;
+
+    const char *metricKeys[4] = {"l", "r", "y", "h"};
+    NSInteger metricVals[4] = {(NSInteger)leftMargin,
+                               (NSInteger)rightMargin,
+                               (NSInteger)topOffset,
+                               (NSInteger)barHeight};
+    for (int i = 0; i < 4; i++) {
+        uint64_t key = RCDuoRemoteCreateString(remote, metricKeys[i], error);
+        uint64_t num = HeliumHUDNumberInt(remote, metricVals[i]);
+        if (!key || !num ||
+            !FacetRCMsg(remote, metrics, "setObject:forKey:", num, key, 0, 0, NULL, error))
+            return NO;
+    }
+    uint64_t dictClass = FacetRCClass(remote, "NSDictionary");
+    uint64_t sKey = RCDuoRemoteCreateString(remote, "s", error);
+    if (!dictClass || !sKey ||
+        !FacetRCMsg(remote, dictClass, "dictionaryWithObject:forKey:", stack, sKey,
+                    0, 0, &views, error) || !views)
+        return NO;
+
+    uint64_t vflH = RCDuoRemoteCreateString(remote, "H:|-l-[s]-r-|", error);
+    uint64_t vflV = RCDuoRemoteCreateString(remote, "V:|-y-[s(==h)]", error);
+    uint64_t arrH = 0, arrV = 0;
+    if (!vflH || !vflV ||
+        !FacetRCMsg(remote, constraintClass,
+                    "constraintsWithVisualFormat:options:metrics:views:",
+                    vflH, 0, metrics, views, &arrH, error) || !arrH ||
+        !FacetRCMsg(remote, constraintClass,
+                    "constraintsWithVisualFormat:options:metrics:views:",
+                    vflV, 0, metrics, views, &arrV, error) || !arrV)
+        return NO;
+    if (!FacetRCMsg(remote, constraintClass, "activateConstraints:", arrH, 0, 0, 0, NULL, error) ||
+        !FacetRCMsg(remote, constraintClass, "activateConstraints:", arrV, 0, 0, 0, NULL, error))
+        return NO;
+
+    (void)FacetRCMsg(remote, window, "setHidden:", 0, 0, 0, 0, NULL, NULL);
+
+    if (!HeliumHUDSetAssociated(remote, app, kHeliumWindowKey, window, error))
+        return NO;
+    for (int i = 0; i < 3; i++) {
+        if (!HeliumHUDSetAssociated(remote, app, kHeliumLabelKeys[i], labels[i], error))
+            return NO;
+    }
+    return YES;
+}
+
+BOOL FacetRCActionHeliumHUDInstall(RCDuoRemoteContext *remote,
+                                   NSDictionary<NSString *, id> *params,
+                                   NSError **error) {
+    uint64_t appClass = FacetRCClass(remote, "UIApplication");
+    uint64_t app = 0;
+    if (!appClass ||
+        !FacetRCMsg(remote, appClass, "sharedApplication", 0, 0, 0, 0, &app, error) || !app)
+        return NO;
+
+    double windowLevel = [params[@"windowLevel"] doubleValue];
+    if (windowLevel <= 0) windowLevel = 1001.0;
+    double leftMargin = params[@"leftMargin"] ? [params[@"leftMargin"] doubleValue] : 10.0;
+    double rightMargin = params[@"rightMargin"] ? [params[@"rightMargin"] doubleValue] : 10.0;
+    double topOffset = params[@"topOffset"] ? [params[@"topOffset"] doubleValue] : 4.0;
+    double barHeight = params[@"barHeight"] ? [params[@"barHeight"] doubleValue] : 20.0;
+
+    NSArray *slots = [params[@"slots"] isKindOfClass:NSArray.class] ? params[@"slots"] : @[];
+
+    // Rebuild cleanly when reconfiguring so margins/offsets always apply.
+    uint64_t oldWindow = HeliumHUDGetAssociated(remote, app, kHeliumWindowKey, NULL);
+    if (oldWindow) {
+        (void)FacetRCMsg(remote, oldWindow, "setHidden:", 1, 0, 0, 0, NULL, NULL);
+        (void)HeliumHUDSetAssociated(remote, app, kHeliumWindowKey, 0, NULL);
+    }
+
+    uint64_t labels[3] = {0, 0, 0};
+    if (!HeliumHUDBuildWindow(remote, app, windowLevel, leftMargin, rightMargin,
+                              topOffset, barHeight, labels, error))
+        return NO;
+
+    for (int i = 0; i < 3; i++) {
+        NSDictionary *slot = (i < (int)slots.count && [slots[i] isKindOfClass:NSDictionary.class])
+            ? slots[i] : @{};
+        if (!HeliumHUDApplySlot(remote, labels[i], slot, error)) return NO;
+    }
+    return YES;
+}
+
+BOOL FacetRCActionHeliumHUDUpdate(RCDuoRemoteContext *remote,
+                                  NSDictionary<NSString *, id> *params,
+                                  NSError **error) {
+    uint64_t appClass = FacetRCClass(remote, "UIApplication");
+    uint64_t app = 0;
+    if (!appClass ||
+        !FacetRCMsg(remote, appClass, "sharedApplication", 0, 0, 0, 0, &app, error) || !app)
+        return NO;
+    uint64_t labels[3] = {0, 0, 0};
+    if (!HeliumHUDFetchLabels(remote, app, labels, error)) {
+        // Not installed yet: install it so refresh acts as a one-tap start.
+        return FacetRCActionHeliumHUDInstall(remote, params, error);
+    }
+    NSArray *slots = [params[@"slots"] isKindOfClass:NSArray.class] ? params[@"slots"] : @[];
+    for (int i = 0; i < 3; i++) {
+        NSDictionary *slot = (i < (int)slots.count && [slots[i] isKindOfClass:NSDictionary.class])
+            ? slots[i] : @{};
+        if (!HeliumHUDApplySlot(remote, labels[i], slot, error)) return NO;
+    }
+    return YES;
+}
+
+BOOL FacetRCActionHeliumHUDDismiss(RCDuoRemoteContext *remote, NSError **error) {
+    uint64_t appClass = FacetRCClass(remote, "UIApplication");
+    uint64_t app = 0;
+    if (!appClass ||
+        !FacetRCMsg(remote, appClass, "sharedApplication", 0, 0, 0, 0, &app, error) || !app)
+        return NO;
+    uint64_t window = HeliumHUDGetAssociated(remote, app, kHeliumWindowKey, NULL);
+    if (window) {
+        (void)FacetRCMsg(remote, window, "setHidden:", 1, 0, 0, 0, NULL, NULL);
+    }
+    return YES;
 }

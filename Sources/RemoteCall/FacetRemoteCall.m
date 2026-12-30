@@ -104,6 +104,17 @@ FOUNDATION_EXPORT BOOL FacetRemoteCallExecute(NSString *action,
                                                            liveSeconds,
                                                            operationError);
                 }
+                if ([action isEqualToString:@"heliumHUDInstall"]) {
+                    return FacetRCActionHeliumHUDInstall(remote, params,
+                                                        operationError);
+                }
+                if ([action isEqualToString:@"heliumHUDUpdate"]) {
+                    return FacetRCActionHeliumHUDUpdate(remote, params,
+                                                       operationError);
+                }
+                if ([action isEqualToString:@"heliumHUDDismiss"]) {
+                    return FacetRCActionHeliumHUDDismiss(remote, operationError);
+                }
                 if ([action isEqualToString:@"hideIconLabels"]) {
                     return FacetRCActionHideIconLabels(remote, operationError);
                 }
