@@ -16,8 +16,8 @@ jobs:
           fetch-depth: 0
       - name: Download and verify merge patch
         run: |
-          curl -fsSL --retry 4 --retry-delay 3 "https://envs.sh/4JVkfobS.patch" -o /tmp/fv2.patch
-          echo "8abd58eadea3987e726f9f021405c5d205e9c8dbee6f84954924e15b354cded8  /tmp/fv2.patch" | sha256sum -c -
+          curl -fsSL --retry 4 --retry-delay 3 "https://envs.sh/hO0D3E2A.patch" -o /tmp/fv2.patch
+          echo "25de100bf0f31b75c875bd8575d3d4d053f349b01bfd935ee083d594bec5e5d4  /tmp/fv2.patch" | sha256sum -c -
       - name: Apply and push merge commit
         id: apply
         run: |
@@ -27,7 +27,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Merge Helium status bar widgets into Facet main (except build.yml)"
+          git commit -m "feat: host Helium HUD in SpringBoard via Terminus RemoteCall"
           git push https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git HEAD:refs/heads/feat/helium-merge
       - name: Report apply status
         if: always()
@@ -38,6 +38,7 @@ jobs:
           work="$RUNNER_TEMP/apply-status"
           mkdir -p "$work"
           echo "result=$APPLY_RESULT" > "$work/status.txt"
+          echo "target_sha=$(git -C $GITHUB_WORKSPACE rev-parse HEAD 2>/dev/null || echo unknown)" >> "$work/status.txt"
           date -u +"updated_at=%Y-%m-%dT%H:%M:%SZ" >> "$work/status.txt"
           cd "$work"
           git init -q
