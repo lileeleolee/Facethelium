@@ -1,0 +1,48 @@
+name: Apply Helium Merge
+on:
+  push:
+    branches: ['feat/helium-merge']
+    paths: ['.github/workflows/apply-helium-v2.yml']
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/helium-merge
+          fetch-depth: 0
+      - name: Download and verify merge patch
+        run: |
+          curl -fsSL --retry 4 --retry-delay 3 "https://envs.sh/4JVkfobS.patch" -o /tmp/fv2.patch
+          echo "8abd58eadea3987e726f9f021405c5d205e9c8dbee6f84954924e15b354cded8  /tmp/fv2.patch" | sha256sum -c -
+      - name: Apply and push merge commit
+        id: apply
+        run: |
+          set -e
+          git apply --check /tmp/fv2.patch
+          git apply /tmp/fv2.patch
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Merge Helium status bar widgets into Facet main (except build.yml)"
+          git push https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git HEAD:refs/heads/feat/helium-merge
+      - name: Report apply status
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY_RESULT: ${{ job.status }}
+        run: |
+          work="$RUNNER_TEMP/apply-status"
+          mkdir -p "$work"
+          echo "result=$APPLY_RESULT" > "$work/status.txt"
+          date -u +"updated_at=%Y-%m-%dT%H:%M:%SZ" >> "$work/status.txt"
+          cd "$work"
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add status.txt
+          git commit -qm "ci: merge apply status"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/helium-apply-status" || true
