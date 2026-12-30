@@ -1,5 +1,7 @@
 name: Build IPA
 
+# Build on push to feat/helium-merge (Helium + Terminus HUD)
+
 on:
   push:
     branches: [main, feat/helium-merge]
@@ -119,7 +121,7 @@ jobs:
         run: |
           tag="helium-merge-preview"
           notes="$RUNNER_TEMP/preview-notes.md"
-          printf 'Facet + Helium preview build from commit %s on `feat/helium-merge`.\n\n- `Facet_0.5.0.tipa`: install with TrollStore (includes HUD entitlements; required for the status bar overlay).\n- `Facet_0.5.0.ipa`: standard unsigned IPA for custom signing.\n' "$GITHUB_SHA" > "$notes"
+          printf 'Facet + Helium preview build from commit %s on `feat/helium-merge`.\n\n- `Facet_0.5.0.tipa`: install with TrollStore (includes HUD entitlements; also supports Terminus-hosted HUD).\n- `Facet_0.5.0.ipa`: standard unsigned IPA for custom signing.\n' "$GITHUB_SHA" > "$notes"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release edit "$tag" --target "$GITHUB_SHA" --prerelease --notes-file "$notes"
           else
@@ -142,7 +144,7 @@ jobs:
           if [[ -f CHANGELOG.md ]]; then
             awk -v ver="$version" '
               $0 ~ "^## \\[" ver "\\]" { found = 1; next }
-              found && /^## \[/ { exit }
+              found && /^## \\[/ { exit }
               found { if (!started && $0 == "") next; started = 1; print }
             ' CHANGELOG.md >> "$notes"
           fi
