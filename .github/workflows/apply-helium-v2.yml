@@ -16,8 +16,8 @@ jobs:
           fetch-depth: 0
       - name: Download and verify merge patch
         run: |
-          curl -fsSL --retry 4 --retry-delay 3 "https://envs.sh/hO0D3E2A.patch" -o /tmp/fv2.patch
-          echo "25de100bf0f31b75c875bd8575d3d4d053f349b01bfd935ee083d594bec5e5d4  /tmp/fv2.patch" | sha256sum -c -
+          curl -fsSL --retry 4 --retry-delay 3 "https://envs.sh/4wh4tJb1.patch" -o /tmp/fv2.patch
+          echo "7586cbb809fe48d2e1ea8f6da08d0dd385dd49eca088eecd0c0209d410df967d  /tmp/fv2.patch" | sha256sum -c -
       - name: Apply and push merge commit
         id: apply
         run: |
